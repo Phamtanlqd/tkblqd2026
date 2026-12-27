@@ -20,3 +20,6 @@ Chọn tuần ở đầu trang; **Lịch Sử & So Sánh** để so sánh hai tu
 
 ## Triển khai GitHub Pages
 Push toàn bộ thư mục lên repo → Settings → Pages → branch `main`, `/ (root)`.
+
+## V3.1.7
+Teacher Identity Engine sử dụng lịch sử TKB giáo viên tuần 13–16 để bổ trợ nhận diện TKB lớp buổi chiều. Xem `NANG_CAP_V3.1.7.md` để biết quy tắc ưu tiên và hướng dẫn triển khai.

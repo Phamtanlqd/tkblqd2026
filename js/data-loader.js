@@ -7,6 +7,7 @@ import {
   cleanText, normalize, isClassName, normClass, gradeOf, parseSubject, subjectName,
   naturalCompare, DEFAULT_SCHOOL, AFTERNOON_FIRST, KIND_SHORT,
 } from './utils.js';
+import { TEACHER_IDENTITY_HISTORY } from '../assets/data/teacher-identity-history.js';
 
 /* ---------------------------------------------------------------------
  * 1. Đọc sheet → lưới 2 chiều (đã "trải" các ô gộp)
@@ -330,8 +331,13 @@ function parseAfternoonSheet(grid, { headerRow, firstClassCol }) {
  * ------------------------------------------------------------------- */
 function shortParts(short) {
   const abbr = [], core = [];
-  cleanText(short).replace(/\./g, '. ').split(' ').filter(Boolean).forEach((t) => {
-    if (t.endsWith('.')) abbr.push(normalize(t.slice(0, -1))); else core.push(normalize(t));
+  // Chấp nhận cả dạng có dấu chấm (T.) và không có dấu chấm (T):
+  // "Thuỷ T", "T. Thuỷ", "Ng. Hạnh".
+  cleanText(short).split(/\s+/).filter(Boolean).forEach((token) => {
+    const t = normalize(token.replace(/\.$/, ''));
+    if (!t) return;
+    if (token.endsWith('.') || t.length === 1) abbr.push(t);
+    else core.push(t);
   });
   return { abbr, core };
 }
@@ -350,6 +356,9 @@ const teacherHasNNIdentity = (name) => {
   const n = normalize(name).trim();
   return n.endsWith(' nn') || /[a-z]nn$/.test(n);
 };
+// Chuẩn hóa khóa danh tính để 'Nguyệt NN' và 'NguyệtNN' là cùng hồ sơ.
+const teacherIdentityKey = (name) => normalize(name).replace(/\s*nn$/, 'nn').replace(/\s+/g, ' ').trim();
+const findTeacherNameByIdentity = (name, idx) => idx.list.find((t) => teacherIdentityKey(t.name) === teacherIdentityKey(name))?.name || ''; 
 
 const nameMatches = (words, { abbr, core }) => {
   if (!core.length || words.length < core.length) return false;
@@ -360,14 +369,27 @@ const nameMatches = (words, { abbr, core }) => {
 };
 
 /** Chỉ mục giáo viên dựng từ các bản ghi buổi sáng: tên, môn đã dạy, lớp đã dạy */
-function buildTeacherIndex(records, extraNames) {
+function buildTeacherIndex(records, extraNames, history = TEACHER_IDENTITY_HISTORY) {
   const byName = new Map();
   const byClassSubject = new Map();
+  const byGradeSubject = new Map();
+  const bySubject = new Map();
   const touch = (name) => {
-    if (!byName.has(name)) byName.set(name, { name, words: teacherMatchWords(name), subjects: new Set(), classes: new Set(), cnt: {} });
-    return byName.get(name);
+    if (byName.has(name)) return byName.get(name);
+    const sameIdentity = [...byName.values()].find((t) => teacherIdentityKey(t.name) === teacherIdentityKey(name));
+    if (sameIdentity) return sameIdentity;
+    const item = { name, words: teacherMatchWords(name), subjects: new Set(), classes: new Set(), grades: new Set(), cnt: {} };
+    byName.set(name, item);
+    return item;
   };
-  extraNames.forEach(touch);
+  // Khử trùng lặp tên theo khóa danh tính; ưu tiên cách ghi từ TKB tuần hiện tại.
+  for (const name of extraNames) touch(name);
+  // Bổ sung môn/lớp lịch sử vào đúng hồ sơ, kể cả khác cách viết hậu tố NN.
+  for (const [name, profile] of Object.entries(history?.teacherProfiles || {})) {
+    const t = [...byName.values()].find((x) => teacherIdentityKey(x.name) === teacherIdentityKey(name)) || touch(name);
+    (profile.subjects || []).forEach((code) => t.subjects.add(code));
+    (profile.classes || []).forEach((cls) => { t.classes.add(cls); t.grades.add(gradeOf(cls)); });
+  }
   for (const r of records) {
     if (!r.teacher || r.event) continue;
     const t = touch(r.teacher);
@@ -378,17 +400,54 @@ function buildTeacherIndex(records, extraNames) {
       const set = byClassSubject.get(k) || new Set();
       set.add(r.teacher);
       byClassSubject.set(k, set);
+      const gradeKey = `${gradeOf(r.class)}|${r.subjectCode}`;
+      const gradeSet = byGradeSubject.get(gradeKey) || new Set();
+      gradeSet.add(r.teacher);
+      byGradeSubject.set(gradeKey, gradeSet);
+      const subjectSet = bySubject.get(r.subjectCode) || new Set();
+      subjectSet.add(r.teacher);
+      bySubject.set(r.subjectCode, subjectSet);
     }
     t.classes.add(r.class);
+    t.grades.add(gradeOf(r.class));
   }
   byName.forEach((t) => { t.mainSubject = Object.keys(t.cnt).sort((a, b) => t.cnt[b] - t.cnt[a])[0] || ''; });
-  return { byName, byClassSubject, list: [...byName.values()] };
+  return {
+    byName, byClassSubject, byGradeSubject, bySubject, list: [...byName.values()],
+    historyClassSubject: history?.classSubject || {},
+    historyGradeSubject: history?.gradeSubject || {},
+  };
 }
 
-/** Chỉ điền GV khi TKB giáo viên có đúng một GV dạy cùng lớp và cùng môn. */
-function resolveTeacherByClassSubject(a, idx) {
-  const candidates = [...(idx.byClassSubject.get(`${a.class}|${a.subjectCode}`) || [])];
-  return candidates.length === 1 ? { name: candidates[0], inferred: true } : { name: '', candidates };
+/**
+ * Đối chiếu theo thứ tự an toàn:
+ * 1) đúng lớp + môn; 2) cùng khối + môn nếu toàn khối chỉ có một GV;
+ * 3) toàn trường + môn nếu môn đó chỉ có một GV.
+ * Nếu còn nhiều ứng viên thì không tự đoán.
+ */
+function resolveTeacherByClassSubject(a, idx, aliases = {}) {
+  const manual = aliases[`class:${a.class}|${a.subjectCode}`] || aliases[`grade:${gradeOf(a.class)}|${a.subjectCode}`];
+  if (manual && idx.byName.has(manual)) return { name: manual, inferred: true, resolutionMethod: 'manual-rule' };
+  const exact = [...(idx.byClassSubject.get(`${a.class}|${a.subjectCode}`) || [])];
+  if (exact.length === 1) return { name: exact[0], inferred: true, resolutionMethod: 'class-subject' };
+  if (exact.length > 1) return { name: '', candidates: exact, ambiguous: true };
+  // Chỉ dùng lịch sử khi TKB giáo viên của tuần hiện tại không có cặp lớp+môn.
+  // Danh mục lịch sử chỉ chứa ánh xạ ổn định qua ít nhất hai tuần và không có xung đột.
+  const historicalExact = idx.historyClassSubject?.[`${a.class}|${a.subjectCode}`];
+  const historicalExactName = historicalExact ? findTeacherNameByIdentity(historicalExact, idx) : '';
+  if (historicalExactName) return { name: historicalExactName, inferred: true, resolutionMethod: 'history-class-subject' };
+  const gradeKey = `${gradeOf(a.class)}|${a.subjectCode}`;
+  const byGrade = [...(idx.byGradeSubject.get(gradeKey) || [])];
+  if (byGrade.length === 1) return { name: byGrade[0], inferred: true, resolutionMethod: 'grade-subject' };
+  if (byGrade.length > 1) return { name: '', candidates: byGrade, ambiguous: true };
+  if (!byGrade.length) {
+    const historicalGrade = idx.historyGradeSubject?.[gradeKey];
+    const historicalGradeName = historicalGrade ? findTeacherNameByIdentity(historicalGrade, idx) : '';
+    if (historicalGradeName) return { name: historicalGradeName, inferred: true, resolutionMethod: 'history-grade-subject' };
+  }
+  const bySubject = [...(idx.bySubject.get(a.subjectCode) || [])];
+  if (bySubject.length === 1) return { name: bySubject[0], inferred: true, resolutionMethod: 'subject-unique' };
+  return { name: '', candidates: bySubject.length ? bySubject : exact, ambiguous: bySubject.length > 1 };
 }
 
 /** Trả về { name, weak, candidates }: name rỗng nếu chưa khớp được duy nhất */
@@ -557,19 +616,31 @@ export function buildDataset(sources, settings = {}) {
   const A = sources?.afternoon?.records || [];
   const unresolvedMap = new Map();
   const weakList = [];
+  const teacherAliases = { ...(sources?.afternoon?.teacherAliases || {}), ...(settings.teacherAlias || {}) };
   if (A.length) {
-    const idx = buildTeacherIndex(records, sources?.teacher?.teachers || []);
+    const idx = buildTeacherIndex(records, [...(sources?.teacher?.teachers || []), ...(TEACHER_IDENTITY_HISTORY.teacherNames || [])]);
     for (const a of A) {
       const base = { class: a.class, day: a.day, period: a.period, room: '', kind: a.kind || '', afternoon: true, inClassFile: true, fromTeacherFile: false };
       if (a.event) { records.push({ ...base, teacher: '', teacherShort: '', subjectCode: 'EVENT', classSubjectCode: null, event: true, eventText: a.eventText }); continue; }
       let code = a.subjectCode;
-      let res = a.teacherShort ? resolveTeacher(a, idx, settings.teacherAlias || {}) : { name: '' };
-      if (!a.teacherShort && code) res = resolveTeacherByClassSubject({ ...a, subjectCode: code }, idx);
+      let res = a.teacherShort ? resolveTeacher(a, idx, teacherAliases) : { name: '' };
+      if ((!res.name || res.weak) && code) {
+        const bySchedule = resolveTeacherByClassSubject({ ...a, subjectCode: code }, idx, teacherAliases);
+        // Không ghi đè tên đã khớp chắc chắn; dùng chỉ mục dự phòng khi tên viết tắt không khớp.
+        if (bySchedule.name && (!res.name || res.weak)) res = { ...bySchedule, weak: false };
+      }
       if (!code && res.name) code = idx.byName.get(res.name)?.mainSubject || '';
-      records.push({ ...base, teacher: res.name || '', teacherShort: res.name ? '' : a.teacherShort, subjectCode: code, classSubjectCode: code, event: false, eventText: '', teacherWeak: !!res.weak, teacherInferred: !!res.inferred });
-      if (a.teacherShort && !res.name) {
-        const k = `${normalize(a.teacherShort)}|${code || ''}`;
-        const g = unresolvedMap.get(k) || { key: k, short: a.teacherShort, subjectCode: code || '', kind: a.kind, classes: new Set(), slots: 0, candidates: res.candidates || [] };
+      records.push({ ...base, teacher: res.name || '', teacherIdentityId: res.name && code ? `${normalize(res.name)}|${code}` : '', teacherShort: res.name ? '' : a.teacherShort, subjectCode: code, classSubjectCode: code, event: false, eventText: '', teacherWeak: !!res.weak, teacherInferred: !!res.inferred, teacherResolution: res.resolutionMethod || (res.name ? 'short-name' : (res.ambiguous ? 'ambiguous' : 'unmatched')) });
+      if (!res.name && code) {
+        // Cả ô có tên viết tắt chưa khớp lẫn ô chỉ ghi tên môn đều được đưa vào khu vực gán thủ công.
+        const k = a.teacherShort
+          ? `${normalize(a.teacherShort)}|${code}`
+          : `class:${a.class}|${code}`;
+        const g = unresolvedMap.get(k) || {
+          key: k, short: a.teacherShort || `Chưa có tên GV · ${a.class}`,
+          subjectCode: code, kind: a.kind, classes: new Set(), slots: 0,
+          candidates: res.candidates || [], resolutionNeeded: a.teacherShort ? 'short-name' : 'class-subject',
+        };
         g.classes.add(a.class); g.slots++; unresolvedMap.set(k, g);
       }
       if (res.weak) weakList.push({ short: a.teacherShort, teacher: res.name, subjectCode: code, cls: a.class, day: a.day, period: a.period });
@@ -640,7 +711,7 @@ export function buildDataset(sources, settings = {}) {
     maxPeriod, meta, notes, school: cleanSchool(meta.school),
     totals: { teachers: teachers.length, classes: classes.length, subjects: subjects.length, periods: teaching.length, rooms: rooms.length },
     hasTeacherFile: !!sources?.teacher, hasClassFile: !!sources?.class, hasAfternoon: !!sources?.afternoon,
-    unresolved: [...unresolvedMap.values()].map((g) => ({ ...g, classes: [...g.classes].sort(naturalCompare) })), weakMatches: weakList, aliases: settings.teacherAlias || {},
+    unresolved: [...unresolvedMap.values()].map((g) => ({ ...g, classes: [...g.classes].sort(naturalCompare) })), weakMatches: weakList, aliases: teacherAliases,
     parseIssues: [...(sources?.teacher?.issues || []), ...(sources?.class?.issues || [])],
   };
 }

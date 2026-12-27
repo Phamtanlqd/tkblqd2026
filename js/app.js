@@ -30,7 +30,7 @@ const ctx = {
   canInstall: () => !!deferredInstall,
   install, pickFiles, importFiles, reloadSample, clearData, setTheme, savePeriods, saveSettings,
   isAdmin, authEnabled, sessionLeftMinutes, doLogin, doLogout,
-  rerender: () => route(true), loadWeek, viewPublished, deleteLesson, deleteClassDay, editLesson, undoEdit,
+  rerender: () => route(true), loadWeek, viewPublished, deleteLesson, deleteClassDay, editLesson, undoEdit, saveTeacherAliases,
 };
 
 const VIEWS = {
@@ -80,9 +80,17 @@ async function doLogin(pw) {
   return r;
 }
 async function doLogout() {
+  const editedKey = ctx.currentKey;
   logout(); applyAuthUI();
-  await loadPublished();                           // trở lại dữ liệu đã công bố
-  rebuild(); route(); toast('Đã đăng xuất quản trị', 'primary');
+  await loadPublished();                           // nạp mốc công bố mới nhất
+  // Nếu tuần đang xem có bản chỉnh sửa đã lưu trên máy này, tiếp tục hiển thị bản đó sau đăng xuất.
+  // Người dùng khác trên thiết bị khác vẫn xem bản đã công bố trên máy chủ.
+  if (editedKey) {
+    const local = await getWeek(editedKey);
+    if (local?.manualEdited) await loadWeek(editedKey);
+    else { rebuild(); route(); }
+  } else { rebuild(); route(); }
+  toast('Đã đăng xuất. Bản chỉnh sửa đã lưu trên thiết bị này vẫn được giữ; muốn chia sẻ cho mọi người, hãy xuất gói công bố.', 'primary', 6500);
 }
 /** Nạp dữ liệu đã công bố (assets/data). Trả về true nếu thành công */
 async function loadPublished(key) {
@@ -127,7 +135,7 @@ async function loadWeek(key) {
   setBusy(true, 'Đang mở tuần…');
   try {
     const local = await getWeek(key), pub = ctx.published?.weeks.find((x) => x.key === key);
-    const src = (local && (isAdmin() || !pub)) ? local.sources : pub ? (await fetchWeek(pub)).sources : local?.sources;
+    const src = (local && (isAdmin() || local.manualEdited || !pub)) ? local.sources : pub ? (await fetchWeek(pub)).sources : local?.sources;
     if (!src) return toast('Không tìm thấy tuần này', 'danger');
     ctx.sources = { teacher: src.teacher || null, class: src.class || null, afternoon: src.afternoon || null };
     ctx.currentKey = key; rebuild(); route();
@@ -189,6 +197,19 @@ async function commitManualEdit(next, note) {
     return true;
   } catch (e) { console.error(e); toast('Không lưu được chỉnh sửa: ' + e.message, 'danger', 5000); return false; }
 }
+async function saveTeacherAliases(aliases) {
+  if (!guard()) return false;
+  if (!ctx.sources.afternoon) { toast('Chưa có dữ liệu TKB lớp buổi chiều để lưu quy tắc.', 'warning'); return false; }
+  const next = cloneData(ctx.sources);
+  next.afternoon.teacherAliases = { ...(aliases || {}) };
+  const ok = await commitManualEdit(next, 'Cập nhật quy tắc nhận diện giáo viên buổi chiều');
+  if (ok) {
+    ctx.saveSettings({ ...ctx.settings, teacherAlias: { ...(aliases || {}) } });
+    toast('Đã lưu quy tắc vào dữ liệu tuần. Khi xuất gói công bố, quy tắc sẽ đi cùng tuần.', 'success', 5000);
+  }
+  return ok;
+}
+
 async function deleteLesson({ class: cls, day, period, subjectCode, classSubjectCode, teacher }) {
   if (!guard()) return;
   if (!confirm(`Xóa tiết ${period}, thứ ${day === 8 ? 'Chủ nhật' : day} của lớp ${cls}?\\nHệ thống sẽ xóa bản ghi lớp và chỉ xóa bản ghi TKB giáo viên trùng chính xác lớp + thứ + tiết + môn.`)) return;

@@ -56,7 +56,7 @@ function aliasCard(ds) {
         <optgroup label="Tất cả giáo viên">${rest.map((n) => `<option>${escapeHtml(n)}</option>`).join('')}</optgroup></select></div>`;
   }).join('');
   return `<div class="glass card-pad mb-3"><div class="card-title-row"><h6><i class="bi bi-person-lines-fill"></i> Gán tên giáo viên buổi chiều</h6></div>
-    ${rows ? `<p class="small text-muted">TKB chiều ghi tên viết tắt. Các tên sau chưa khớp được duy nhất với họ tên đầy đủ:</p>${rows}
+    ${rows ? `<p class="small text-muted">Các trường hợp chưa thể xác định duy nhất: tên viết tắt chưa khớp hoặc TKB chiều chỉ ghi môn học. Thầy có thể gán giáo viên cho đúng lớp và môn; quy tắc được lưu để dùng lại khi mở tuần.</p>${rows}
       <button class="btn btn-primary btn-sm mt-2" id="btnAliasSave"><i class="bi bi-save"></i> Lưu cách gán</button>`
       : '<p class="small text-success mb-0"><i class="bi bi-check-circle"></i> Tất cả tên giáo viên buổi chiều đã được khớp tự động.</p>'}
     ${Object.keys(ds.aliases || {}).length ? '<button class="btn btn-link btn-sm px-0 mt-1" id="btnAliasClear">Xóa các cách gán đã lưu</button>' : ''}</div>`;
@@ -150,12 +150,15 @@ export function renderSettings(host, ds, ctx) {
     if (pw.length < 6) return toast('Mật khẩu nên có ít nhất 6 ký tự', 'warning');
     host.querySelector('#pwOut').value = `ADMIN_HASH: '${await hashPassword(pw)}',`;
   };
-  host.querySelector('#btnAliasSave')?.addEventListener('click', () => {
+  host.querySelector('#btnAliasSave')?.addEventListener('click', async () => {
     const alias = { ...(s.teacherAlias || {}) };
     host.querySelectorAll('.alias-sel').forEach((sel) => { if (sel.value) alias[sel.dataset.key] = sel.value; });
-    ctx.saveSettings({ ...s, teacherAlias: alias }); toast('Đã lưu cách gán tên giáo viên', 'success');
+    await ctx.saveTeacherAliases(alias);
   });
-  host.querySelector('#btnAliasClear')?.addEventListener('click', () => { ctx.saveSettings({ ...s, teacherAlias: {} }); toast('Đã xóa các cách gán', 'primary'); });
+  host.querySelector('#btnAliasClear')?.addEventListener('click', async () => {
+    if (!confirm('Xóa toàn bộ quy tắc gán giáo viên đã lưu cho tuần này?')) return;
+    await ctx.saveTeacherAliases({});
+  });
   const pick = host.querySelector('#btnPick');
   pick.onclick = () => ctx.pickFiles();
   const dz = host.querySelector('#dropZone');

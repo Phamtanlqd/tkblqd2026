@@ -33,7 +33,7 @@ export async function updateWeekSources(key, sources, note = 'Chỉnh sửa th�
   history.push({ at: Date.now(), note, sources: clone(old.sources) });
   const src = clone({ teacher: sources.teacher, class: sources.class, afternoon: sources.afternoon });
   const periods = buildDataset(src, {}).totals.periods;
-  await tx('readwrite', (s) => s.put({ ...old, sources: src, periods, savedAt: Date.now(), undoStack: history }));
+  await tx('readwrite', (s) => s.put({ ...old, sources: src, periods, savedAt: Date.now(), manualEdited: true, undoStack: history }));
   return true;
 }
 export async function undoWeekEdit(key) {
@@ -43,7 +43,7 @@ export async function undoWeekEdit(key) {
   const previous = history.pop();
   const src = clone(previous.sources);
   const periods = buildDataset(src, {}).totals.periods;
-  await tx('readwrite', (s) => s.put({ ...old, sources: src, periods, savedAt: Date.now(), undoStack: history }));
+  await tx('readwrite', (s) => s.put({ ...old, sources: src, periods, savedAt: Date.now(), manualEdited: true, undoStack: history }));
   return src;
 }
 
