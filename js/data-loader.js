@@ -213,7 +213,7 @@ function parseClassSheet(grid, { headerRow, firstClassCol }) {
  * Ô có dạng: "GDĐP Hường", "Hóa CK Hồng", "HSGCT Lý 10 - Thoa", "HSG QG ANH - Hương",
  *            "AI - Hằng", "TC Hóa - Tú", "Thỉnh giảng", "Sinh hoạt CLB …"
  * ------------------------------------------------------------------- */
-const HINT_SUBJECT = { NN: ['NN'], 'Đ': ['DIA'], H: ['HOA'], S: ['SU', 'SINH'] };
+const HINT_SUBJECT = { NN: ['NN', 'NN2'], 'Đ': ['DIA'], H: ['HOA'], S: ['SU', 'SINH'] };
 
 /** Tách tên giáo viên viết tắt và hậu tố gợi ý bộ môn ("Tuyết NN", "HuyênĐ", "AnhS") */
 function splitTeacherHint(raw) {
@@ -335,6 +335,22 @@ function shortParts(short) {
   });
   return { abbr, core };
 }
+const teacherMatchWords = (name) => {
+  const words = normalize(name).split(' ').filter(Boolean);
+  // Hậu tố NN phân biệt một hồ sơ giáo viên riêng; chỉ bỏ trong phép so khớp
+  // tên gọi ngắn, tuyệt đối không thay đổi tên gốc trong dữ liệu/hiển thị.
+  if (words.length) {
+    const last = words[words.length - 1];
+    if (last === 'nn') words.pop();
+    else if (last.endsWith('nn') && last.length > 2) words[words.length - 1] = last.slice(0, -2);
+  }
+  return words;
+};
+const teacherHasNNIdentity = (name) => {
+  const n = normalize(name).trim();
+  return n.endsWith(' nn') || /[a-z]nn$/.test(n);
+};
+
 const nameMatches = (words, { abbr, core }) => {
   if (!core.length || words.length < core.length) return false;
   const tail = words.slice(-core.length);
@@ -348,7 +364,7 @@ function buildTeacherIndex(records, extraNames) {
   const byName = new Map();
   const byClassSubject = new Map();
   const touch = (name) => {
-    if (!byName.has(name)) byName.set(name, { name, words: normalize(name).split(' ').filter(Boolean), subjects: new Set(), classes: new Set(), cnt: {} });
+    if (!byName.has(name)) byName.set(name, { name, words: teacherMatchWords(name), subjects: new Set(), classes: new Set(), cnt: {} });
     return byName.get(name);
   };
   extraNames.forEach(touch);
@@ -385,6 +401,12 @@ function resolveTeacher(a, idx, aliases = {}) {
   let c = idx.list.filter((t) => nameMatches(t.words, parts));
   if (!c.length) return { name: '', candidates: [] };
   const narrow = (pred) => { const f = c.filter(pred); if (f.length) c = f; };
+  // Hậu tố NN trên tên viết tắt xác định đúng hồ sơ có hậu tố NN.
+  // Ví dụ: Nguyễn Thị NhungNN (Tiếng Anh) khác Nguyễn Thị Nhung (Lịch sử).
+  if (c.length > 1 && a.hint === 'NN') {
+    const hinted = c.filter((t) => teacherHasNNIdentity(t.name));
+    if (hinted.length) c = hinted;
+  }
   if (c.length > 1 && a.subjectCode) narrow((t) => t.subjects.has(a.subjectCode));
   if (c.length > 1) narrow((t) => t.classes.has(a.class));
   if (c.length > 1 && a.hint && HINT_SUBJECT[a.hint]) narrow((t) => HINT_SUBJECT[a.hint].some((x) => t.subjects.has(x)));
