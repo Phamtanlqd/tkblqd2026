@@ -9,15 +9,16 @@ import { wireExportBar, exportHeader, shareUrl } from './export.js';
 import { todayCard, emptyState } from './teacher.js';
 
 /** Ô TKB lớp: môn (tô màu) + giáo viên + phòng (chỉ hiện phòng khi khác phòng học chính của lớp) */
-function classCell(rs, home) {
+function classCell(rs, home, admin = false, day = 0, period = 0) {
   if (!rs?.length) return '';
   return rs.map((r) => r.event
-    ? `<div class="lesson event" style="--c:${subjectColor('EVENT')}"><span>${escapeHtml(r.eventText)}</span></div>`
+    ? `<div class="lesson event" style="--c:${subjectColor('EVENT')}"><span>${escapeHtml(r.eventText)}</span>${admin ? `<button class="btn btn-sm btn-link text-primary p-0 float-end me-2" title="Sửa môn/giáo viên" data-edit-lesson data-day="${day}" data-period="${period}" data-subject="${escapeHtml(r.subjectCode || 'EVENT')}" data-class-subject="${escapeHtml(r.classSubjectCode || r.subjectCode || '')}" aria-label="Sửa tiết"><i class="bi bi-pencil"></i></button><button class="btn btn-sm btn-link text-danger p-0 float-end" title="Xóa tiết" data-del-lesson data-day="${day}" data-period="${period}" data-subject="${escapeHtml(r.subjectCode || 'EVENT')}" data-class-subject="${escapeHtml(r.classSubjectCode || r.subjectCode || '')}" aria-label="Xóa tiết"><i class="bi bi-trash"></i></button>` : ''}</div>`
     : `<div class="lesson ${rs.length > 1 ? 'clash' : ''}" style="--c:${subjectColor(r.subjectCode)}">
         <b>${escapeHtml(r.subject || '(chưa rõ môn)')}</b>
         <span ${r.teacherInferred ? 'title="Giáo viên được đối chiếu duy nhất theo lớp và môn trong TKB giáo viên"' : ''}>${r.teacher ? escapeHtml(r.teacher) : r.teacherShort ? `${escapeHtml(r.teacherShort)} <i class="text-warning" title="Chưa khớp được họ tên đầy đủ">(?)</i>` : '<i class="text-danger">Chưa có GV</i>'}</span>
         ${r.teacherInferred ? '<small class="text-muted">Đối chiếu TKB giáo viên</small>' : ''}
-        ${r.room && r.room !== home ? `<small><i class="bi bi-door-open"></i> ${escapeHtml(r.room)}</small>` : ''}</div>`).join('');
+        ${r.room && r.room !== home ? `<small><i class="bi bi-door-open"></i> ${escapeHtml(r.room)}</small>` : ''}
+        ${admin ? `<button class="btn btn-sm btn-link text-primary p-0 float-end me-2" title="Sửa môn/giáo viên" data-edit-lesson data-day="${day}" data-period="${period}" data-subject="${escapeHtml(r.subjectCode || '')}" data-teacher="${escapeHtml(r.teacher || '')}" data-class-subject="${escapeHtml(r.classSubjectCode || r.subjectCode || '')}" aria-label="Sửa tiết"><i class="bi bi-pencil"></i></button><button class="btn btn-sm btn-link text-danger p-0 float-end" title="Xóa tiết này" data-del-lesson data-day="${day}" data-period="${period}" data-subject="${escapeHtml(r.subjectCode || '')}" data-teacher="${escapeHtml(r.teacher || '')}" data-class-subject="${escapeHtml(r.classSubjectCode || r.subjectCode || '')}" aria-label="Xóa tiết"><i class="bi bi-trash"></i></button>` : ''}</div>`).join('');
 }
 
 export function renderClass(host, ds, ctx, param) {
@@ -69,6 +70,7 @@ export function renderClass(host, ds, ctx, param) {
         <div class="glass card-pad">
           <div class="card-title-row"><h6><i class="bi bi-table"></i> Thời khóa biểu tuần</h6>
             ${sessionToggle(session, ds.maxPeriod)}
+            ${ctx.isAdmin() ? `<div class="d-flex gap-1 flex-wrap no-export ms-auto"><button class="btn btn-sm btn-outline-danger" id="cDeleteDay"><i class="bi bi-calendar-x"></i> Xóa TKB một ngày</button><button class="btn btn-sm btn-outline-secondary" id="cUndo"><i class="bi bi-arrow-counterclockwise"></i> Hoàn tác</button><span class="small text-muted align-self-center">Dùng bút để sửa môn/GV, thùng rác để xóa tiết.</span></div>` : ''}
             <div class="export-bar no-export">
               <button class="btn btn-sm btn-light" data-export="print"><i class="bi bi-printer"></i> In</button>
               <button class="btn btn-sm btn-light" data-export="pdf"><i class="bi bi-file-earmark-pdf"></i> PDF</button>
@@ -78,7 +80,7 @@ export function renderClass(host, ds, ctx, param) {
             </div></div>
           <div id="cExport">
             ${exportHeader(ds.school, `Thời khóa biểu lớp ${cls.name}`, `${recs.length} tiết/tuần${ds.meta.week ? ` · Tuần ${ds.meta.week}` : ''}`)}
-            ${buildGridTable(ds.maxPeriod, (d, p) => classCell(slot.get(`${d}|${p}`), home), { id: 'cTable', range })}
+            ${buildGridTable(ds.maxPeriod, (d, p) => classCell(slot.get(`${d}|${p}`), home, ctx.isAdmin(), d, p), { id: 'cTable', range })}
             ${ds.hasAfternoon && session !== 'am' ? '<p class="legend no-export">CK, HSG-CT, HSG-QG, Tự chọn: ký hiệu theo thời khóa biểu buổi chiều của trường.</p>' : ''}
           </div>
         </div>
@@ -94,6 +96,31 @@ export function renderClass(host, ds, ctx, param) {
   const go = (d) => { location.hash = '#/class/' + encodeURIComponent(ds.classes[(idx + d + ds.classes.length) % ds.classes.length].name); };
   host.querySelector('#prevC').onclick = () => go(-1);
   host.querySelector('#nextC').onclick = () => go(1);
+
+  if (ctx.isAdmin()) {
+    host.querySelectorAll('[data-edit-lesson]').forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        ctx.editLesson({ class: cls.name, day: +b.dataset.day, period: +b.dataset.period,
+          subjectCode: b.dataset.subject || '', classSubjectCode: b.dataset.classSubject || '', teacher: b.dataset.teacher || '' });
+      };
+    });
+    host.querySelectorAll('[data-del-lesson]').forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        ctx.deleteLesson({ class: cls.name, day: +b.dataset.day, period: +b.dataset.period,
+          subjectCode: b.dataset.subject || '', classSubjectCode: b.dataset.classSubject || '', teacher: b.dataset.teacher || '' });
+      };
+    });
+    host.querySelector('#cDeleteDay')?.addEventListener('click', () => {
+      const raw = prompt('Nhập thứ cần xóa: 2 = Thứ Hai, 3 = Thứ Ba, …, 7 = Thứ Bảy, 8 = Chủ nhật');
+      if (raw === null) return;
+      const day = Number(raw.trim());
+      if (!Number.isInteger(day) || day < 2 || day > 8) return alert('Giá trị không hợp lệ. Chỉ nhập từ 2 đến 8.');
+      ctx.deleteClassDay(cls.name, day);
+    });
+    host.querySelector('#cUndo')?.addEventListener('click', () => ctx.undoEdit());
+  }
 
   wireSessionToggle(host, ctx);
   wireExportBar(host, {

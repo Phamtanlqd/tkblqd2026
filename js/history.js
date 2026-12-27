@@ -25,6 +25,28 @@ export const listWeeks = async () => ((await tx('readonly', (s) => s.getAll())) 
 export const getWeek = (key) => tx('readonly', (s) => s.get(key));
 export const removeWeek = (key) => tx('readwrite', (s) => s.delete(key));
 
+/** Cập nhật nguồn một tuần, giữ snapshot trước chỉnh sửa để hoàn tác. */
+export async function updateWeekSources(key, sources, note = 'Chỉnh sửa thủ công') {
+  const old = await getWeek(key);
+  if (!old) throw new Error('Không tìm thấy tuần cần chỉnh sửa.');
+  const history = Array.isArray(old.undoStack) ? old.undoStack.slice(-9) : [];
+  history.push({ at: Date.now(), note, sources: clone(old.sources) });
+  const src = clone({ teacher: sources.teacher, class: sources.class, afternoon: sources.afternoon });
+  const periods = buildDataset(src, {}).totals.periods;
+  await tx('readwrite', (s) => s.put({ ...old, sources: src, periods, savedAt: Date.now(), undoStack: history }));
+  return true;
+}
+export async function undoWeekEdit(key) {
+  const old = await getWeek(key);
+  if (!old?.undoStack?.length) return false;
+  const history = old.undoStack.slice();
+  const previous = history.pop();
+  const src = clone(previous.sources);
+  const periods = buildDataset(src, {}).totals.periods;
+  await tx('readwrite', (s) => s.put({ ...old, sources: src, periods, savedAt: Date.now(), undoStack: history }));
+  return src;
+}
+
 /** Xác định năm học / học kỳ / tuần từ metadata của file */
 export function weekIdentity(meta) {
   const week = +meta?.week; if (!week) return null;

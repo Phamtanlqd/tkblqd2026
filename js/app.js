@@ -13,7 +13,7 @@ import { renderRooms } from './room.js';
 import { renderCheck, validate } from './validator.js';
 import { renderSettings } from './settings.js';
 import { initGlobalSearch, renderSubject } from './search.js';
-import { renderHistory, saveWeek, getWeek, listWeeks, weekIdentity, groupByWeek } from './history.js';
+import { renderHistory, saveWeek, getWeek, listWeeks, weekIdentity, groupByWeek, updateWeekSources, undoWeekEdit } from './history.js';
 import { fetchIndex, fetchWeek, pickCurrent } from './publish.js';
 import { isAdmin, login, logout, authEnabled, sessionLeftMinutes } from './auth.js';
 
@@ -30,7 +30,7 @@ const ctx = {
   canInstall: () => !!deferredInstall,
   install, pickFiles, importFiles, reloadSample, clearData, setTheme, savePeriods, saveSettings,
   isAdmin, authEnabled, sessionLeftMinutes, doLogin, doLogout,
-  rerender: () => route(true), loadWeek, viewPublished,
+  rerender: () => route(true), loadWeek, viewPublished, deleteLesson, deleteClassDay, editLesson, undoEdit,
 };
 
 const VIEWS = {
@@ -176,6 +176,96 @@ async function importFiles(files) {
   } finally { setBusy(false); }
 }
 function pickFiles() { if (!guard()) return; const i = $('#fileInput'); i.value = ''; i.click(); }
+
+function cloneData(x) { return JSON.parse(JSON.stringify(x)); }
+async function commitManualEdit(next, note) {
+  if (!guard()) return false;
+  const key = ctx.currentKey || weekIdentity(ds.meta)?.key;
+  if (!key) { toast('Không xác định được tuần hiện hành; chưa thể lưu chỉnh sửa.', 'danger'); return false; }
+  try {
+    await updateWeekSources(key, next, note);
+    ctx.sources = next; rebuild(); route(true);
+    toast('Đã lưu chỉnh sửa. Có thể dùng “Hoàn tác” nếu thao tác nhầm.', 'success', 4500);
+    return true;
+  } catch (e) { console.error(e); toast('Không lưu được chỉnh sửa: ' + e.message, 'danger', 5000); return false; }
+}
+async function deleteLesson({ class: cls, day, period, subjectCode, classSubjectCode, teacher }) {
+  if (!guard()) return;
+  if (!confirm(`Xóa tiết ${period}, thứ ${day === 8 ? 'Chủ nhật' : day} của lớp ${cls}?\\nHệ thống sẽ xóa bản ghi lớp và chỉ xóa bản ghi TKB giáo viên trùng chính xác lớp + thứ + tiết + môn.`)) return;
+  const next = cloneData(ctx.sources);
+  const sameSlot = (r) => r.class === cls && +r.day === +day && +r.period === +period;
+  if (next.class?.records) next.class.records = next.class.records.filter((r) =>
+    !(sameSlot(r) && (!classSubjectCode || r.subjectCode === classSubjectCode)));
+  if (next.teacher?.records) next.teacher.records = next.teacher.records.filter((r) =>
+    !(sameSlot(r) && (!subjectCode || r.subjectCode === subjectCode) && (!teacher || !r.teacher || r.teacher === teacher)));
+  if (next.afternoon?.records) next.afternoon.records = next.afternoon.records.filter((r) =>
+    !(r.class === cls && +r.day === +day && +r.period === +period && (!subjectCode || r.subjectCode === subjectCode)));
+  await commitManualEdit(next, `Xóa tiết lớp ${cls}, thứ ${day}, tiết ${period}`);
+}
+async function editLesson({ class: cls, day, period, subjectCode, classSubjectCode, teacher }) {
+  if (!guard()) return;
+  const nextSubject = prompt('Mã môn mới (ví dụ TOAN, HOA, SU, ANH, TIN, NN2). Để trống nếu giữ nguyên:', subjectCode || '');
+  if (nextSubject === null) return;
+  const nextTeacher = prompt('Họ tên giáo viên mới. Để trống nếu giữ nguyên:', teacher || '');
+  if (nextTeacher === null) return;
+  const code = nextSubject.trim().toUpperCase() || subjectCode;
+  const name = nextTeacher.trim() || teacher || '';
+  if (!code) return toast('Chưa có mã môn để cập nhật.', 'warning');
+  const next = cloneData(ctx.sources);
+  let changed = 0;
+  const update = (r) => {
+    if (r.class !== cls || +r.day !== +day || +r.period !== +period || (subjectCode && r.subjectCode !== subjectCode)) return;
+    r.subjectCode = code;
+    if (name) r.teacher = name;
+    changed++;
+  };
+  (next.class?.records || []).forEach((r) => {
+    if (r.class === cls && +r.day === +day && +r.period === +period && (!classSubjectCode || r.subjectCode === classSubjectCode)) {
+      r.subjectCode = code; if (name) r.teacher = name; changed++;
+    }
+  });
+  (next.teacher?.records || []).forEach((r) => {
+    if (r.class === cls && +r.day === +day && +r.period === +period && (!subjectCode || r.subjectCode === subjectCode)) {
+      r.subjectCode = code; if (name) r.teacher = name; changed++;
+    }
+  });
+  (next.afternoon?.records || []).forEach((r) => {
+    if (r.class === cls && +r.day === +day && +r.period === +period && (!subjectCode || r.subjectCode === subjectCode)) {
+      r.subjectCode = code;
+      if (name) r.teacherShort = name;
+      changed++;
+    }
+  });
+  if (!changed) return toast('Không tìm thấy bản ghi nguồn tương ứng; dữ liệu chưa thay đổi.', 'warning');
+  if (name && next.teacher) {
+    next.teacher.teachers = [...new Set([...(next.teacher.teachers || []), name])];
+  }
+  await commitManualEdit(next, `Sửa tiết lớp ${cls}, thứ ${day}, tiết ${period}`);
+}
+async function deleteClassDay(cls, day) {
+  if (!guard()) return;
+  const dayLabel = ({2:'Thứ Hai',3:'Thứ Ba',4:'Thứ Tư',5:'Thứ Năm',6:'Thứ Sáu',7:'Thứ Bảy',8:'Chủ nhật'})[day] || `thứ ${day}`;
+  if (!confirm(`Xóa toàn bộ TKB lớp ${cls} trong ${dayLabel}?\\nCác bản ghi TKB giáo viên chỉ bị xóa khi khớp chính xác lớp + ngày + tiết + môn.`)) return;
+  const next = cloneData(ctx.sources);
+  const removed = (next.class?.records || []).filter((r) => r.class === cls && +r.day === +day);
+  const keys = new Set(removed.map((r) => `${r.class}|${r.day}|${r.period}|${r.subjectCode}`));
+  if (next.class?.records) next.class.records = next.class.records.filter((r) => !(r.class === cls && +r.day === +day));
+  if (next.teacher?.records) next.teacher.records = next.teacher.records.filter((r) => !(r.class === cls && +r.day === +day));
+  if (next.afternoon?.records) next.afternoon.records = next.afternoon.records.filter((r) => !(r.class === cls && +r.day === +day));
+  await commitManualEdit(next, `Xóa TKB lớp ${cls}, ${dayLabel}`);
+}
+async function undoEdit() {
+  if (!guard()) return;
+  const key = ctx.currentKey || weekIdentity(ds.meta)?.key;
+  if (!key) return toast('Không xác định được tuần để hoàn tác.', 'danger');
+  if (!confirm('Khôi phục trạng thái ngay trước lần chỉnh sửa gần nhất?')) return;
+  try {
+    const src = await undoWeekEdit(key);
+    if (!src) return toast('Không có thao tác nào để hoàn tác.', 'warning');
+    ctx.sources = src; rebuild(); route(true);
+    toast('Đã hoàn tác và khôi phục dữ liệu trước chỉnh sửa.', 'success');
+  } catch (e) { toast('Không thể hoàn tác: ' + e.message, 'danger'); }
+}
 
 async function reloadSample() {
   if (!guard()) return;
