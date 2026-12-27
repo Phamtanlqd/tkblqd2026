@@ -234,7 +234,18 @@ export function parseAfternoonCell(text) {
   const raw = cleanText(text);
   if (!raw) return null;
   if (/^th[ỉi]nh gi[ảa]ng$/i.test(raw)) return { visiting: true };
-  if (/^sinh ho[ạa]t\b/i.test(raw) || raw.length > 45) return { event: true, text: raw };
+  // Hoạt động/lịch chung phải được nhận diện trước khi tách hậu tố giáo viên.
+  if (/^(?:h[oọ]c b[uù] ch[ií]nh kh[oó]a|ngh[iỉ] l[eễ].*|l[oớ]p .+ h[oọ]c ck)$/i.test(raw)
+      || /^h[oọ]c t[aạ]i ph[oò]ng\b/i.test(raw) || /^sinh ho[ạa]t\b/i.test(raw) || raw.length > 45) {
+    return { event: true, text: raw };
+  }
+
+  // TKB chiều chính khóa thường chỉ ghi tên môn. Không tách từ cuối
+  // của "Hoa hoc", "Vat ly", "Tin hoc"... thành tên giáo viên.
+  const exactSubject = parseSubject(raw);
+  if (exactSubject.code && !exactSubject.event && !exactSubject.code.startsWith('X_')) {
+    return { kind: '', grade: 0, subjectCode: exactSubject.code, subjectRaw: raw, teacherShort: '', hint: '' };
+  }
 
   let left = raw, right = '';
   const hy = raw.match(/^(.*?)\s*[-–—]\s*(.+)$/);
@@ -249,9 +260,24 @@ export function parseAfternoonCell(text) {
   } else if (head === 'tc' && hy) { kind = 'TC'; words.shift(); }
 
   let teacherRaw = right;
-  if (!hy) {                                  // dạng "Môn [CK] Tên": từ cuối là tên giáo viên
-    teacherRaw = words.length > 1 ? words.pop() : '';
-    if (!teacherRaw && words.length === 1) { teacherRaw = ''; }
+  if (!hy) {
+    // Dạng cũ "GDĐP Hường": chỉ tách GV nếu phần đầu là tên môn đã biết.
+    let matched = false;
+    for (let cut = words.length - 1; cut >= 1; cut--) {
+      const candidate = words.slice(0, cut).join(' ');
+      const s = parseSubject(candidate);
+      if (s.code && !s.event && !s.code.startsWith('X_')) {
+        teacherRaw = words.slice(cut).join(' ');
+        words.splice(0, words.length, ...words.slice(0, cut));
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) teacherRaw = '';
+    if (normalize(teacherRaw.split(/\s+/)[0] || '') === 'ck') {
+      kind = kind || 'CK';
+      teacherRaw = teacherRaw.split(/\s+/).slice(1).join(' ');
+    }
   }
   if (words.length && normalize(words[words.length - 1]) === 'ck') { kind = kind || 'CK'; words.pop(); }
 
@@ -320,6 +346,7 @@ const nameMatches = (words, { abbr, core }) => {
 /** Chỉ mục giáo viên dựng từ các bản ghi buổi sáng: tên, môn đã dạy, lớp đã dạy */
 function buildTeacherIndex(records, extraNames) {
   const byName = new Map();
+  const byClassSubject = new Map();
   const touch = (name) => {
     if (!byName.has(name)) byName.set(name, { name, words: normalize(name).split(' ').filter(Boolean), subjects: new Set(), classes: new Set(), cnt: {} });
     return byName.get(name);
@@ -328,11 +355,24 @@ function buildTeacherIndex(records, extraNames) {
   for (const r of records) {
     if (!r.teacher || r.event) continue;
     const t = touch(r.teacher);
-    if (r.subjectCode) { t.subjects.add(r.subjectCode); t.cnt[r.subjectCode] = (t.cnt[r.subjectCode] || 0) + 1; }
+    if (r.subjectCode) {
+      t.subjects.add(r.subjectCode);
+      t.cnt[r.subjectCode] = (t.cnt[r.subjectCode] || 0) + 1;
+      const k = `${r.class}|${r.subjectCode}`;
+      const set = byClassSubject.get(k) || new Set();
+      set.add(r.teacher);
+      byClassSubject.set(k, set);
+    }
     t.classes.add(r.class);
   }
   byName.forEach((t) => { t.mainSubject = Object.keys(t.cnt).sort((a, b) => t.cnt[b] - t.cnt[a])[0] || ''; });
-  return { byName, list: [...byName.values()] };
+  return { byName, byClassSubject, list: [...byName.values()] };
+}
+
+/** Chỉ điền GV khi TKB giáo viên có đúng một GV dạy cùng lớp và cùng môn. */
+function resolveTeacherByClassSubject(a, idx) {
+  const candidates = [...(idx.byClassSubject.get(`${a.class}|${a.subjectCode}`) || [])];
+  return candidates.length === 1 ? { name: candidates[0], inferred: true } : { name: '', candidates };
 }
 
 /** Trả về { name, weak, candidates }: name rỗng nếu chưa khớp được duy nhất */
@@ -500,10 +540,11 @@ export function buildDataset(sources, settings = {}) {
     for (const a of A) {
       const base = { class: a.class, day: a.day, period: a.period, room: '', kind: a.kind || '', afternoon: true, inClassFile: true, fromTeacherFile: false };
       if (a.event) { records.push({ ...base, teacher: '', teacherShort: '', subjectCode: 'EVENT', classSubjectCode: null, event: true, eventText: a.eventText }); continue; }
-      const res = a.teacherShort ? resolveTeacher(a, idx, settings.teacherAlias || {}) : { name: '' };
       let code = a.subjectCode;
+      let res = a.teacherShort ? resolveTeacher(a, idx, settings.teacherAlias || {}) : { name: '' };
+      if (!a.teacherShort && code) res = resolveTeacherByClassSubject({ ...a, subjectCode: code }, idx);
       if (!code && res.name) code = idx.byName.get(res.name)?.mainSubject || '';
-      records.push({ ...base, teacher: res.name || '', teacherShort: res.name ? '' : a.teacherShort, subjectCode: code, classSubjectCode: code, event: false, eventText: '', teacherWeak: !!res.weak });
+      records.push({ ...base, teacher: res.name || '', teacherShort: res.name ? '' : a.teacherShort, subjectCode: code, classSubjectCode: code, event: false, eventText: '', teacherWeak: !!res.weak, teacherInferred: !!res.inferred });
       if (a.teacherShort && !res.name) {
         const k = `${normalize(a.teacherShort)}|${code || ''}`;
         const g = unresolvedMap.get(k) || { key: k, short: a.teacherShort, subjectCode: code || '', kind: a.kind, classes: new Set(), slots: 0, candidates: res.candidates || [] };

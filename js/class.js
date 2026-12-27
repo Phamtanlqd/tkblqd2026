@@ -15,7 +15,8 @@ function classCell(rs, home) {
     ? `<div class="lesson event" style="--c:${subjectColor('EVENT')}"><span>${escapeHtml(r.eventText)}</span></div>`
     : `<div class="lesson ${rs.length > 1 ? 'clash' : ''}" style="--c:${subjectColor(r.subjectCode)}">
         <b>${escapeHtml(r.subject || '(chưa rõ môn)')}</b>
-        <span>${r.teacher ? escapeHtml(r.teacher) : r.teacherShort ? `${escapeHtml(r.teacherShort)} <i class="text-warning" title="Chưa khớp được họ tên đầy đủ">(?)</i>` : '<i class="text-danger">Chưa có GV</i>'}</span>
+        <span ${r.teacherInferred ? 'title="Giáo viên được đối chiếu duy nhất theo lớp và môn trong TKB giáo viên"' : ''}>${r.teacher ? escapeHtml(r.teacher) : r.teacherShort ? `${escapeHtml(r.teacherShort)} <i class="text-warning" title="Chưa khớp được họ tên đầy đủ">(?)</i>` : '<i class="text-danger">Chưa có GV</i>'}</span>
+        ${r.teacherInferred ? '<small class="text-muted">Đối chiếu TKB giáo viên</small>' : ''}
         ${r.room && r.room !== home ? `<small><i class="bi bi-door-open"></i> ${escapeHtml(r.room)}</small>` : ''}</div>`).join('');
 }
 
