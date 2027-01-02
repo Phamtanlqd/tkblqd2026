@@ -33,7 +33,7 @@ export const DEFAULT_PERIODS = [
 /** Tiết đầu tiên của buổi chiều (dòng thứ nhất của mỗi khối ngày trong file TKB chiều = tiết 6) */
 export const AFTERNOON_FIRST = 6;
 /** Ký hiệu loại tiết buổi chiều (giữ nguyên ký hiệu của nhà trường) */
-export const KIND_SHORT = { CK: 'CK', HSGCT: 'HSG-CT', HSGQG: 'HSG-QG', TC: 'Tự chọn' };
+export const KIND_SHORT = { CK: 'CK', HSGCT: 'HSG-CT', HSGQG: 'HSG-QG', TC: 'Tự chọn', HVDH: 'HV, DH' };
 /** Khoảng tiết cần hiển thị theo buổi: all | am | pm */
 export function periodRange(session, maxPeriod) {
   if (session === 'am') return [1, Math.min(5, maxPeriod)];

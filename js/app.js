@@ -17,6 +17,8 @@ import { renderHistory, saveWeek, getWeek, listWeeks, weekIdentity, groupByWeek,
 import { fetchIndex, fetchWeek, pickCurrent } from './publish.js';
 import { isAdmin, login, logout, authEnabled, sessionLeftMinutes } from './auth.js';
 
+import { renderRemind, startReminders } from './notify.js';
+
 const LS = { sources: 'stt2.sources', theme: 'stt2.theme', settings: 'stt2.settings', periods: 'stt2.periods' };
 
 /* ---------- Trạng thái toàn cục ---------- */
@@ -43,6 +45,7 @@ const VIEWS = {
   settings: renderSettings,
   history: renderHistory,
   subject: renderSubject,
+  remind: renderRemind,
 };
 const NEEDS_DATA = new Set(['dashboard', 'teacher', 'class', 'stats', 'rooms', 'check', 'subject']);
 
@@ -436,6 +439,7 @@ async function init() {
   rebuild();
   route();
   setInterval(updateHeader, 1000);
+  startReminders(ctx);
 
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW:', e));

@@ -81,7 +81,7 @@ export function renderClass(host, ds, ctx, param) {
           <div id="cExport">
             ${exportHeader(ds.school, `Thời khóa biểu lớp ${cls.name}`, `${recs.length} tiết/tuần${ds.meta.week ? ` · Tuần ${ds.meta.week}` : ''}`)}
             ${buildGridTable(ds.maxPeriod, (d, p) => classCell(slot.get(`${d}|${p}`), home, ctx.isAdmin(), d, p), { id: 'cTable', range })}
-            ${ds.hasAfternoon && session !== 'am' ? '<p class="legend no-export">CK, HSG-CT, HSG-QG, Tự chọn: ký hiệu theo thời khóa biểu buổi chiều của trường.</p>' : ''}
+            ${ds.hasAfternoon && session !== 'am' ? '<p class="legend no-export">HV, DH: ôn thi học sinh giỏi khu vực Hùng Vương và Duyên hải – Đồng bằng Bắc Bộ (lớp chuyên). CK, HSG-CT, HSG-QG, Tự chọn: ký hiệu theo thời khóa biểu buổi chiều của trường.</p>' : ''}
           </div>
         </div>
       </div>

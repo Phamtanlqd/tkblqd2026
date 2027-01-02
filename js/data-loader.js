@@ -232,7 +232,15 @@ function splitTeacherHint(raw) {
 
 /** Phân tích một ô TKB buổi chiều */
 export function parseAfternoonCell(text) {
-  const raw = cleanText(text);
+  let raw = cleanText(text);
+  // "HV, DH <môn> <khối> - <GV>": tách tiền tố để nhận đúng môn và giáo viên
+  const hv = /^hv\s*,\s*dh\s+/i;
+  if (hv.test(raw)) {
+    const cell = parseAfternoonCell(raw.replace(hv, ''));
+    return cell && !cell.event ? { ...cell, kind: cell.kind || 'HVDH' } : cell;
+  }
+  // "T.trung P.Anh", "T.Trung Ck Hằng" → tiếng Trung
+  raw = raw.replace(/^t\.\s*trung(?=\s|$)/i, 'Trung');
   if (!raw) return null;
   if (/^th[ỉi]nh gi[ảa]ng$/i.test(raw)) return { visiting: true };
   // Hoạt động/lịch chung phải được nhận diện trước khi tách hậu tố giáo viên.
@@ -294,11 +302,16 @@ function parseAfternoonSheet(grid, { headerRow, firstClassCol }) {
   const classCols = {};
   grid[headerRow].forEach((v, i) => { if (i >= firstClassCol && typeof v === 'string' && isClassName(v)) classCols[i] = normClass(v); });
   const records = [], notes = [], issues = [];
-  let day = 0, idx = 0;
+  let day = 0, idx = 0, lastDayRow = -2;
   for (let r = headerRow + 1; r < grid.length; r++) {
     const row = grid[r];
     let d = 0;
     for (let c = 0; c < firstClassCol; c++) d = d || parseDay(row[c]);
+    // Dòng không ghi thứ, cùng một nội dung cho mọi lớp, nằm ngay dưới khối ngày (vd "Sinh hoạt Đảng") = tiết chung của ngày đó
+    if (!d && day && r === lastDayRow + 1) {
+      const vals = Object.keys(classCols).map((c) => row[c]);
+      if (vals[0] && vals.every((v) => v === vals[0])) d = day;
+    }
     if (!d) {
       const note = cleanText(row.find((v) => typeof v === 'string' && v.length > 25) || '');
       if (note && !notes.includes(note)) notes.push(note);
@@ -306,6 +319,7 @@ function parseAfternoonSheet(grid, { headerRow, firstClassCol }) {
     }
     if (d === day) idx++; else { day = d; idx = 0; }
     const period = AFTERNOON_FIRST + idx;
+    lastDayRow = r;
     for (const [c, cls] of Object.entries(classCols)) {
       const v = row[c];
       if (v === null) continue;
